@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+.env
+.env.*
+*.key
+*.pem
+*.log
+*.deb
+*.exe
+*.zip
+*.bak
+secrets/
+credentials/
+build/
+dist/
