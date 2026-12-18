@@ -1,0 +1,15 @@
+[Unit]
+Description=Gamin Thermal Adaptive native thermal coordinator
+After=gamin-thermal.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gamin-thermal-adaptive daemon
+Restart=on-failure
+RestartSec=5
+RuntimeDirectory=gamin-thermal-adaptive
+RuntimeDirectoryPreserve=yes
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target

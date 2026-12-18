@@ -1,0 +1,137 @@
+#!/usr/bin/python3
+"""Supervised AUTO/MAX cooling. No curve writes or power profile changes."""
+import json, os, sys, time, signal, subprocess, tempfile
+from pathlib import Path
+from gamin_thermal_mode import locked, bypassed
+RUN=Path('/run/gamin-fanlab'); LEASE=RUN/'lease.json'; STATUS=RUN/'status.json'; OWN=RUN/'owned'; MODULE=Path('/usr/local/lib/gamin-thermal/legion-laptop.ko'); ROOT=Path('/sys/module/legion_laptop'); UNIT='gamin-fanlab.service'
+STOP=False
+
+def atomic(p,d,mode=0o644):
+    RUN.mkdir(mode=0o755,exist_ok=True)
+    fd,n=tempfile.mkstemp(dir=RUN)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(d,f); f.flush(); os.fsync(f.fileno())
+        os.chmod(n,mode); os.replace(n,p)
+    finally:
+        if os.path.exists(n): os.unlink(n)
+
+def read(p): return p.read_text().strip()
+def cmd(*a): return subprocess.run(a,check=True,capture_output=True,text=True,timeout=8,env={'PATH':'/usr/sbin:/usr/bin:/sbin:/bin','LC_ALL':'C'}).stdout.strip()
+def lease():
+    try:
+        d=json.loads(read(LEASE)); return d if isinstance(d,dict) else {}
+    except (OSError,ValueError): return {}
+def state(s,**kw): atomic(STATUS,dict(state=s,time=time.monotonic(),**kw))
+def detect():
+    d=[p for p in (ROOT/'drivers/platform:legion').glob('*') if (p/'fan_fullspeed').is_file()]
+    h=[p for p in Path('/sys/class/hwmon').glob('hwmon*') if (p/'name').is_file() and read(p/'name')=='legion_hwmon']
+    if len(d)!=1 or len(h)!=1: raise RuntimeError('Legion sensors or control unavailable')
+    return d[0],h[0]
+def ro(): return read(ROOT/'parameters/ec_readonly')=='Y'
+def flags(d): return tuple(read(d/n) for n in ('fan_fullspeed','fan_maxspeed','lockfancontroller'))
+def conflicts():
+    for p in ('coolercontrold','legiond','fancontrol','nbfc_service','nbfc','thinkfan'):
+        if subprocess.run(['/usr/bin/pgrep','-x',p],stdout=subprocess.DEVNULL).returncode==0: raise RuntimeError('Other fan controller active: '+p)
+def check_hardware():
+    if read(Path('/sys/class/dmi/id/product_name'))!='82JY' or read(Path('/sys/class/dmi/id/bios_version'))!='GKCN44WW': raise RuntimeError('Only tested Lenovo 82JY / GKCN44WW supported for writes')
+    if not MODULE.is_file() or MODULE.is_symlink() or MODULE.stat().st_uid!=0 or MODULE.stat().st_mode&0o022: raise RuntimeError('Trusted module missing')
+    if cmd('/sbin/modinfo','-F','vermagic',str(MODULE)).split()[0]!=os.uname().release: raise RuntimeError('Kernel changed; reinstall matching module')
+    conflicts()
+def load(readonly): cmd('/sbin/insmod',str(MODULE),'force=0','ec_readonly='+str(int(readonly)),'enable_platformprofile=0')
+def setmax(d,on):
+    (d/'fan_fullspeed').write_text('1\n' if on else '0\n')
+    if read(d/'fan_fullspeed')!=str(int(on)): raise RuntimeError('Fan mode readback mismatch')
+def recovery():
+    if not OWN.exists(): return
+    with locked():
+        if ROOT.exists() and not ro():
+            d,_=detect(); setmax(d,False); cmd('/sbin/rmmod','legion_laptop')
+        if not ROOT.exists(): load(True)
+        d,_=detect()
+        if not ro() or flags(d)!=('0','0','0'): raise RuntimeError('AUTO restoration NOT confirmed')
+        OWN.unlink()
+def sensors(h):
+    a,b=(int(read(h/f'fan{i}_input')) for i in (1,2))
+    cpu=None
+    for p in Path('/sys/class/hwmon').glob('hwmon*'):
+        if (p/'name').is_file() and read(p/'name')=='k10temp' and (p/'temp1_input').is_file(): cpu=int(read(p/'temp1_input'))/1000; break
+    if cpu is None: raise RuntimeError('CPU sensor missing')
+    gpu=float(cmd('/usr/bin/nvidia-smi','--query-gpu=temperature.gpu','--format=csv,noheader,nounits').splitlines()[0])
+    if not (0<cpu<110 and 0<gpu<110 and 0<=a<10000 and 0<=b<10000): raise RuntimeError('Invalid sensor value')
+    return cpu,gpu,a,b
+
+def decide(current,cpu,gpu,target,gpu_target,hyst,elapsed):
+    if cpu>=target or gpu>=gpu_target: return True
+    if current and elapsed>=30 and cpu<=target-hyst and gpu<=gpu_target-hyst: return False
+    return current
+
+def valid_settings(l):
+    return isinstance(l,dict) and l.get('mode') in ('max','smart') and all(type(l.get(k)) is int and lo<=l[k]<=hi for k,lo,hi in [('target',65,90),('gpu_target',60,85),('hyst',3,15)])
+def valid_lease(l):
+    return valid_settings(l) and type(l.get('time')) in (int,float) and 0<=time.monotonic()-l['time']<=25
+
+def daemon():
+    global STOP
+    signal.signal(signal.SIGTERM,lambda *_:globals().__setitem__('STOP',True)); signal.signal(signal.SIGINT,lambda *_:globals().__setitem__('STOP',True))
+    failure=None
+    try:
+        with locked():
+            if bypassed() or not valid_lease(lease()): raise RuntimeError('Bypass or expired authorization')
+            check_hardware(); d,h=detect()
+            if not ro() or flags(d)!=('0','0','0') or OWN.exists(): raise RuntimeError('Expected read-only AUTO state; no changes made')
+            sensors(h); OWN.touch(mode=0o600); cmd('/sbin/rmmod','legion_laptop'); load(False); d,h=detect()
+            if ro() or flags(d)!=('0','0','0'): raise RuntimeError('Unexpected initial mode')
+        current=False; switched=time.monotonic(); began=switched
+        while not STOP:
+            l=lease()
+            if bypassed() or not valid_lease(l) or time.monotonic()-began>900: break
+            conflicts(); cpu,gpu,a,b=sensors(h)
+            if current and time.monotonic()-switched>7 and min(a,b)<1000: raise RuntimeError('Unexpected low RPM in MAX')
+            if read(d/'fan_fullspeed')!=str(int(current)): raise RuntimeError('Fan mode changed externally')
+            desired=l['mode']=='max' or decide(current,cpu,gpu,l['target'],l['gpu_target'],l['hyst'],time.monotonic()-switched)
+            if desired!=current:
+                with locked():
+                    if bypassed() or not valid_lease(lease()) or STOP: break
+                    setmax(d,desired); current=desired; switched=time.monotonic()
+            state('MAX' if current else 'AUTO',mode=l['mode'],cpu=cpu,gpu=gpu,rpm=[a,b],running=True)
+            for _ in range(4):
+                if STOP or bypassed() or not valid_lease(lease()): break
+                time.sleep(.5)
+    except Exception as e: failure=str(e)
+    finally:
+        try: recovery()
+        except Exception as e: failure='RESTORE FAILED: '+str(e)
+        state('FAULT' if failure else 'AUTO',running=False,error=failure or '')
+    return 1 if failure else 0
+
+def main(a):
+    if os.geteuid()!=0: raise RuntimeError('Root required')
+    if a==['run']: return daemon()
+    if a==['recover']:
+        try: recovery()
+        except Exception as e: state('FAULT',running=False,error='RESTORE FAILED: '+str(e)); raise
+        return 0
+    if a==['auto']:
+        with locked(): LEASE.unlink(missing_ok=True)
+        cmd('/usr/bin/systemctl','stop',UNIT); recovery(); state('AUTO',running=False); return 0
+    if len(a)==5 and a[0] in ('start','renew') and all(x.isdigit() for x in a[2:]):
+        settings=dict(mode=a[1],target=int(a[2]),gpu_target=int(a[3]),hyst=int(a[4]))
+        if not valid_settings(settings): raise RuntimeError('Invalid thresholds')
+        with locked():
+            if bypassed(): raise RuntimeError('BYPASS active')
+            active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet',UNIT]).returncode==0
+            if a[0]=='renew' and not active: raise RuntimeError('Session ended; start explicitly')
+            if a[0]=='start' and active: raise RuntimeError('Restore AUTO before starting a new session')
+            if a[0]=='start':
+                check_hardware(); d,_=detect()
+                if not ro() or flags(d)!=('0','0','0') or OWN.exists(): raise RuntimeError('Expected read-only AUTO state')
+            else:
+                old=lease()
+                if not valid_lease(old) or any(old.get(k)!=v for k,v in settings.items()): raise RuntimeError('Lease expired or settings changed; restore AUTO')
+            atomic(LEASE,{**settings,'time':time.monotonic()},0o600)
+        if a[0]=='start': cmd('/usr/bin/systemctl','start',UNIT)
+        return 0
+    raise RuntimeError('Invalid operation')
+if __name__=='__main__':
+    try: sys.exit(main(sys.argv[1:]))
+    except Exception as e: print(str(e),file=sys.stderr); sys.exit(1)

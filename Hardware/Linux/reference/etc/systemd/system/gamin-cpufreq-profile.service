@@ -1,0 +1,8 @@
+[Unit]
+Description=Gamin Thermal - perfil CPUFreq opcional
+After=multi-user.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gamin-cpufreq-control boot
+[Install]
+WantedBy=multi-user.target

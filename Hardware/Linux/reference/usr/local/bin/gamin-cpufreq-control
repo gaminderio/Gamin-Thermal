@@ -1,0 +1,163 @@
+#!/usr/bin/python3
+"""CPUFreq policy controls. No voltage or thermal changes."""
+import json, os, sys, tempfile, fcntl, re, time
+from pathlib import Path
+BASE=Path('/sys/devices/system/cpu/cpufreq')
+STATE=Path('/var/lib/gamin-thermal/cpufreq-profile.json')
+
+def read(p): return p.read_text().strip()
+def maybe(p):
+    try: return read(p)
+    except OSError: return None
+
+def discover():
+    result={}
+    for p in sorted(BASE.glob('policy*'),key=lambda p:int(p.name[6:]) if p.name[6:].isdigit() else -1):
+        if not re.fullmatch(r'policy\d+',p.name): continue
+        try:
+            r={k:int(read(p/k)) for k in ('cpuinfo_min_freq','cpuinfo_max_freq','scaling_min_freq','scaling_max_freq')}
+            r.update(driver=read(p/'scaling_driver'),cpus=read(p/'related_cpus'),governor=read(p/'scaling_governor'),governors=read(p/'scaling_available_governors').split(),available=[int(x) for x in (maybe(p/'scaling_available_frequencies') or '').split()])
+            r['current_freq']=maybe(p/'scaling_cur_freq')
+            result[p.name]=r
+        except (OSError,ValueError): continue
+    return result
+
+def boost_path():
+    p=BASE/'boost'
+    if p.is_file(): return p,False
+    p=BASE.parent/'intel_pstate/no_turbo'
+    if p.is_file(): return p,True
+    return None,False
+
+def boost_get():
+    p,inv=boost_path()
+    if not p: return None
+    v=maybe(p)
+    return (v=='0' if inv else v=='1') if v in ('0','1') else None
+
+def write(p,v): p.write_text(str(v)+'\n')
+def boost_set(v):
+    p,inv=boost_path()
+    if not p: raise ValueError('Turbo no configurable')
+    write(p,int(not v if inv else v))
+    if boost_get()!=v: raise RuntimeError('Turbo: cambio no confirmado')
+
+def snapshot(p):
+    return {k:p[k] for k in ('driver','cpus','scaling_min_freq','scaling_max_freq','governor')}
+
+def validate(p,d):
+    if p['driver']!=d['driver'] or p['cpus']!=d['cpus']: raise ValueError('La política de CPU cambió; vuelve a cargar los controles')
+    a,b=d['scaling_min_freq'],d['scaling_max_freq']
+    if type(a)!=int or type(b)!=int or not p['cpuinfo_min_freq']<=a<=b<=p['cpuinfo_max_freq']: raise ValueError('Frecuencias fuera de los límites de hardware')
+    if d['governor'] not in p['governors']: raise ValueError('Gobernador no admitido')
+    if p['available'] and not any(a<=f<=b for f in p['available']): raise ValueError('El intervalo no contiene ningún estado de frecuencia disponible')
+
+def apply_one(name,d,allow_rounding=False):
+    p=BASE/name; a,b=d['scaling_min_freq'],d['scaling_max_freq']
+    # Widen first, then narrow; avoids a transient range without a usable state.
+    old_a=int(read(p/'scaling_min_freq')); old_b=int(read(p/'scaling_max_freq'))
+    if b>old_b: write(p/'scaling_max_freq',b)
+    if a<old_a: write(p/'scaling_min_freq',a)
+    if a>=old_a and a!=old_a: write(p/'scaling_min_freq',a)
+    if b<=old_b and b!=old_b: write(p/'scaling_max_freq',b)
+    write(p/'scaling_governor',d['governor'])
+    # Linux 5.15 can update policy asynchronously. Wait briefly for exact readback.
+    deadline=time.monotonic()+0.75
+    while True:
+        lo=int(read(p/'scaling_min_freq')); hi=int(read(p/'scaling_max_freq')); gov=read(p/'scaling_governor')
+        if lo==a and hi==b and gov==d['governor']: return {**d,'scaling_min_freq':lo,'scaling_max_freq':hi}
+        if time.monotonic()>=deadline:
+            if allow_rounding and a<=lo<=hi<=b and gov==d['governor']:
+                accepted={**d,'scaling_min_freq':lo,'scaling_max_freq':hi}
+                actual=discover().get(name)
+                if actual is not None:
+                    validate(actual,accepted)
+                    return accepted
+            raise RuntimeError(name+': el controlador no confirmó límites compatibles; se intenta restaurar el perfil anterior')
+        time.sleep(0.05)
+
+def machine():
+    return maybe(Path('/etc/machine-id'))
+
+def saved():
+    try:
+        d=json.loads(read(STATE))
+        if not machine() or d.get('machine')!=machine(): raise ValueError('Perfil de otra máquina o identidad no verificable')
+        return d
+    except FileNotFoundError: return None
+
+def atomic(d):
+    STATE.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+    fd,name=tempfile.mkstemp(dir=STATE.parent)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(d,f); f.flush(); os.fsync(f.fileno())
+        os.chmod(name,0o644); os.replace(name,STATE)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+
+def change(target,turbo,update=None,allow_rounding=False):
+    cur=discover(); old={}; old_boost=boost_get()
+    if not target and turbo is None: raise ValueError('No hay cambios seleccionados')
+    for name,d in target.items():
+        if name not in cur: raise ValueError('Política no disponible: '+name)
+        validate(cur[name],d); old[name]=snapshot(cur[name])
+    if turbo is not None and (type(turbo)!=bool or old_boost is None): raise ValueError('Turbo no disponible')
+    touched=[]; boost_touched=False; accepted={}
+    try:
+        # A driver may expose different bounds when boost changes; verify after each write.
+        for name,d in target.items():
+            touched.append(name); accepted[name]=apply_one(name,d,allow_rounding)
+        if turbo is not None: boost_touched=True; boost_set(turbo)
+        actual=discover()
+        for name,d in accepted.items():
+            if name not in actual or snapshot(actual[name])!=d: raise RuntimeError('Valores finales distintos de los solicitados: '+name)
+        if update: update(old,old_boost,accepted)
+    except Exception as exc:
+        errors=[]
+        if boost_touched:
+            try: boost_set(old_boost)
+            except Exception as e: errors.append(str(e))
+        for name in reversed(touched):
+            try: apply_one(name,old[name])
+            except Exception as e: errors.append(str(e))
+        if errors: raise RuntimeError(f'{exc}; restauración incompleta: {errors}') from exc
+        raise
+
+def main(args):
+    if args==['status']:
+        print(json.dumps({'policies':discover(),'boost':boost_get(),'saved':saved()})); return
+    if os.geteuid()!=0: raise PermissionError('Se necesita autorización administrativa')
+    STATE.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+    from gamin_thermal_mode import locked, exclusive, require_manual, bypassed
+    with locked():
+        if args==['boot'] and (bypassed() or exclusive()):
+            print('Adaptive mode: boot profile deferred.'); return
+        require_manual()
+        return manual(args)
+
+def manual(args):
+    with open(STATE.parent/'cpufreq.lock','a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        existing=saved()
+        if len(args)==2 and args[0]=='apply':
+            if not machine(): raise ValueError('No se puede identificar esta instalación de Linux')
+            req=json.loads(args[1]); target=req['policies']; turbo=req['boost']; boot=req['boot']
+            if type(boot)!=bool or not isinstance(target,dict): raise ValueError('Solicitud inválida')
+            def save_profile(old,old_boost,accepted):
+                s=existing or {'original':{},'original_boost':None,'desired':{},'boost':None}
+                for k,v in old.items(): s['original'].setdefault(k,v)
+                s['desired'].update(accepted); s.setdefault('requested',{}).update(target)
+                if turbo is not None:
+                    if s['original_boost'] is None: s['original_boost']=old_boost
+                    s['boost']=turbo
+                s['boot']=boot; s['machine']=machine(); atomic(s)
+            change(target,turbo,save_profile,allow_rounding=True); print('Límites aceptados verificados; perfil guardado.')
+        elif args==['restore']:
+            if not existing: raise ValueError('No hay perfil anterior guardado')
+            change(existing['original'],existing['original_boost'],lambda *_:STATE.unlink()); print('Configuración anterior restaurada.')
+        elif args==['boot']:
+            if existing and existing.get('boot'): change(existing['desired'],existing['boost']); print('Perfil de arranque aplicado.')
+        else: raise ValueError('Acción inválida')
+if __name__=='__main__':
+    try: main(sys.argv[1:])
+    except Exception as e: sys.exit(str(e))

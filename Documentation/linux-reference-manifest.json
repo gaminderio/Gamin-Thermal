@@ -1,0 +1,190 @@
+{
+  "status": "private reference, not installer",
+  "original_archives": [
+    {
+      "name": "Gamin_Thermal_Linux_Reference_20261217-192414.zip",
+      "sha256": "2ac0be26ceb016abfefd1dd73d5c6ae5a717c5e36be2ab8d417346b4f3a83d33"
+    },
+    {
+      "name": "Gamin_Thermal_Backends_20261217-194207.zip",
+      "sha256": "f62812fd1b712930034198060144f8574074f92d614739cbd810f96e064c4010"
+    }
+  ],
+  "files": [
+    {
+      "path": "Interface/Linux/reference/fan_ui.py",
+      "sha256": "d7258f66b865ecdf7896153b2f7fe73fd398cd22ad97cd883b303a4db2fd5141",
+      "size": 8581
+    },
+    {
+      "path": "Interface/Linux/reference/floating.py",
+      "sha256": "e4281627ce3c790bb1c233b3d0ce97636d3acd59a28fe538d5d2893cdf6bacaa",
+      "size": 10796
+    },
+    {
+      "path": "Interface/Linux/reference/frequency_ui.py",
+      "sha256": "112595b8a6ef6ec6f6d74507142b155e6077fdfac9de07347df230c1d1a30c7a",
+      "size": 15480
+    },
+    {
+      "path": "Interface/Linux/reference/help_ui.py",
+      "sha256": "1c164df089400eb7f26a1943f8ca5b7f9c84c185ec8a4ffb3e62169d7ec2df04",
+      "size": 25437
+    },
+    {
+      "path": "Interface/Linux/reference/i18n.py",
+      "sha256": "ab979b5a239f606b9fb19fe7477fb3cbfc581f9141743e253ff248cc109974e2",
+      "size": 33091
+    },
+    {
+      "path": "Interface/Linux/reference/interface.py",
+      "sha256": "aa1e76fb864aeac9e351bda05b8e245255ddd982235fb953b41a5eb761ad1e12",
+      "size": 55959
+    },
+    {
+      "path": "Interface/Linux/reference/power_timer_ui.py",
+      "sha256": "6e5364ca2e2226925bc5ebfa5ff739d0d39f777373c9dba4f3994619a6157e70",
+      "size": 7028
+    },
+    {
+      "path": "Interface/Linux/reference/process_ui.py",
+      "sha256": "0391f6e8e93e1a514ec6d0517b5d4f1fb41b19386346eb313ed912020d8ce83e",
+      "size": 17921
+    },
+    {
+      "path": "Interface/Linux/reference/session_ui.py",
+      "sha256": "9c2761f0aa0e689745bedbc4ecf330d179b846c562bcf958ffd1ef280a22ce22",
+      "size": 2507
+    },
+    {
+      "path": "Interface/Linux/reference/status_led.py",
+      "sha256": "8ef2f70c8619c27652e465abd1ce60331407e817d30676f4edc92d8cbd03c921",
+      "size": 1939
+    },
+    {
+      "path": "Interface/Linux/reference/thermal_skin.py",
+      "sha256": "1f60cab24945a4cfaade9b619395fdea95b925bab6da797720e14e3edc2ccc6b",
+      "size": 30714
+    },
+    {
+      "path": "Interface/Linux/reference/tray.py",
+      "sha256": "b3cb6baf2390fb5b21b6d0f91a5919541bd57f085bb8b652dbd1ef8782b9150d",
+      "size": 13018
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal.py",
+      "sha256": "e7a48a2ccddc977b8ea0df46ecbf122ae16f68d12c31f02a761c3d490f8daaf8",
+      "size": 2926
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-adaptive",
+      "sha256": "3d8c3375c50a97c4be413a405ff1c2b473fed6ae37d1fafb3ad15a3ab2f97d51",
+      "size": 7870
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-control",
+      "sha256": "2a790efc29c423d64fcdacc6bb8f6bcde834a021bb5ccc66dfdc0522d04f08fd",
+      "size": 2007
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-cpufreq-control",
+      "sha256": "58ae9ce8d2524b7863a1bb55a57fdd6c7f8a73063bfaa1a2eb43527d083c1b7a",
+      "size": 8190
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-gpu-emergency",
+      "sha256": "ea35dd72b54ff7bc6a675bc32c6d1274309c6c6164a2fdf89c8a6bf0248f68ac",
+      "size": 4513
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-guard",
+      "sha256": "dbf856eba9a46cc9e034cbea0ccd73f3337cee1cc1e525eb3892fd1179c8ba93",
+      "size": 6656
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-session",
+      "sha256": "4d7b9727305854b157a4b54701bea5ce9f79fb395f96c85a1378c0bd403767d7",
+      "size": 2580
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-fanlab",
+      "sha256": "0469144a7accbc6cde13b888bcf95e6403c873e8f7b896ef478f53280ba41698",
+      "size": 8148
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin_thermal_mode.py",
+      "sha256": "40cbf2f53797bdbd9d48baee1c27c5e60813a04b9357568ece15a6560bb39bf4",
+      "size": 2125
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin_thermal_transition.py",
+      "sha256": "55a1db7f632f5732788c0bdde0d57ef45d3489aef49d1238870050d317e80c91",
+      "size": 2831
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-recovery",
+      "sha256": "54c888ddf1451b184dccd46a9905530eafe403a3607a75e0efce1637298b46dc",
+      "size": 5689
+    },
+    {
+      "path": "Hardware/Linux/reference/usr/local/bin/gamin-thermal-scheduler",
+      "sha256": "db6deb1343c3d6b5fb48facfac5f898ea3ab7520811e76565397ce783dc1beba",
+      "size": 2851
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal.service",
+      "sha256": "9bc077ff4fecee54fe8c0f98db58138d589b6e833e43d151607a27b4ba94d850",
+      "size": 231
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal.service.d/043-baseline.conf",
+      "sha256": "69dd33e23ea9224296e5d6354b69e77fe4d80302bd2695426c4d76a1e23d165a",
+      "size": 84
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal-adaptive.service",
+      "sha256": "e23197a3b2dadc8001dc610ba1d63d56442e5abdc7d33559ab3ebfe7f503faee",
+      "size": 342
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal-adaptive.service.d/043-baseline.conf",
+      "sha256": "69dd33e23ea9224296e5d6354b69e77fe4d80302bd2695426c4d76a1e23d165a",
+      "size": 84
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal-guard.service",
+      "sha256": "3d9cce09953f78fdddda32d7c8e17d893c9a9f576b67809f3375ec8ba50e616a",
+      "size": 308
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal-guard.service.d/043-baseline.conf",
+      "sha256": "3b90b58e2839f64e6098d190cbe5dfa09dabc411b047516f3340a15fd4902084",
+      "size": 44
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-thermal-baseline.service",
+      "sha256": "f133b275b34a6efd8fcb758e95c7db537696f6a05a63944663b7507e64172c68",
+      "size": 321
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-fan-telemetry.service",
+      "sha256": "b74be42a62f77b0b24a85f99da682c5189071a7d80e1f7d75a34b95d7bb5858f",
+      "size": 194
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-fanlab.service",
+      "sha256": "233a0f5a0a5092ed2ab5f4c89a17d696703d9c96d28edea77676f9f61b43eccb",
+      "size": 296
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-cpufreq-profile.service",
+      "sha256": "928e088dd96ae30a7ab5e9e531d92341769490c80e696183a1f5360069b0e80e",
+      "size": 195
+    },
+    {
+      "path": "Hardware/Linux/reference/etc/systemd/system/gamin-cpufreq-profile.service.d/043-baseline.conf",
+      "sha256": "69dd33e23ea9224296e5d6354b69e77fe4d80302bd2695426c4d76a1e23d165a",
+      "size": 84
+    }
+  ]
+}

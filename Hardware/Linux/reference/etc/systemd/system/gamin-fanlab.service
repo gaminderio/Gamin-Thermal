@@ -1,0 +1,10 @@
+[Unit]
+Description=Gamin experimental supervised fan cooling
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gamin-fanlab run
+ExecStopPost=/usr/bin/python3 /usr/local/bin/gamin-fanlab recover
+RuntimeDirectory=gamin-fanlab
+RuntimeDirectoryPreserve=yes
+TimeoutStopSec=30
+Restart=no

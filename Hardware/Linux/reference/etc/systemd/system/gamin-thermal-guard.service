@@ -1,0 +1,12 @@
+[Unit]
+Description=Gamin Thermal - guardia desatendida CPU y NVIDIA
+After=multi-user.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gamin-thermal-guard run
+Restart=always
+RestartSec=3
+RuntimeDirectory=gamin-thermal-guard
+RuntimeDirectoryMode=0755
+[Install]
+WantedBy=multi-user.target

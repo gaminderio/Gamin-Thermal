@@ -1,0 +1,23 @@
+test_adaptive_ceiling (__main__.Tests.test_adaptive_ceiling) ... ok
+test_adaptive_lower (__main__.Tests.test_adaptive_lower) ... ok
+test_bad_limit (__main__.Tests.test_bad_limit) ... ok
+test_bypass_missing_corrupt (__main__.Tests.test_bypass_missing_corrupt) ... ok
+test_fan_bounds (__main__.Tests.test_fan_bounds) ... ok
+test_fan_hot (__main__.Tests.test_fan_hot) ... ok
+test_fan_hysteresis (__main__.Tests.test_fan_hysteresis) ... ok
+test_freq_bounds (__main__.Tests.test_freq_bounds) ... ok
+test_gpu_multiple_rejected (__main__.Tests.test_gpu_multiple_rejected) ... ok
+test_guard_bad_thresholds (__main__.Tests.test_guard_bad_thresholds) ... ok
+test_guard_disabled_default (__main__.Tests.test_guard_disabled_default) ... ok
+test_guard_hold (__main__.Tests.test_guard_hold) ... ok
+test_hard (__main__.Tests.test_hard) ... ok
+test_pending_target (__main__.Tests.test_pending_target) ... ok
+test_session_allow (__main__.Tests.test_session_allow) ... ok
+test_session_arbitrary_denied (__main__.Tests.test_session_arbitrary_denied) ... ok
+test_session_bounds (__main__.Tests.test_session_bounds) ... ok
+test_waiting (__main__.Tests.test_waiting) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 0.003s
+
+OK

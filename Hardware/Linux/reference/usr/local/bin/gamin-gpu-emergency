@@ -1,0 +1,73 @@
+#!/usr/bin/python3
+import os, sys, json, math, tempfile, subprocess, fcntl, re
+from pathlib import Path
+STATE=Path('/var/lib/gamin-thermal/gpu-emergency.json')
+SMI='/usr/bin/nvidia-smi'
+def command(*args):
+    r=subprocess.run([SMI,*args],capture_output=True,text=True,timeout=10,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+    if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip() or 'NVIDIA rechazo el cambio')
+    return r.stdout.strip()
+def query():
+    raw=command('--query-gpu=uuid,power.limit,power.min_limit,power.max_limit','--format=csv,noheader,nounits')
+    rows=raw.splitlines()
+    if len(rows)!=1: raise RuntimeError('Se requiere exactamente una GPU NVIDIA visible')
+    uuid,cur,lo,hi=[x.strip() for x in rows[0].split(',')]
+    if not re.fullmatch(r'GPU-[a-fA-F0-9-]+',uuid): raise RuntimeError('UUID no valido')
+    try: cur,lo,hi=map(float,(cur,lo,hi))
+    except ValueError: raise RuntimeError('La GPU no informa limites de potencia ajustables')
+    if not all(math.isfinite(x) for x in (cur,lo,hi)) or not 0<lo<=cur<=hi: raise RuntimeError('Limites de potencia no validos')
+    return uuid,cur,lo,hi
+def save(data):
+    fd,name=tempfile.mkstemp(dir=STATE.parent)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(data,f); f.flush(); os.fsync(f.fileno())
+        os.chmod(name,0o644); os.replace(name,STATE)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+def change(uuid,target):
+    command('-i',uuid,'--power-limit='+f'{target:.2f}')
+    actual_uuid,actual,_,_=query()
+    if actual_uuid!=uuid or abs(actual-target)>0.5: raise RuntimeError(f'No se pudo verificar el limite solicitado; lectura: {actual} W')
+    return actual
+def main(action):
+    STATE.parent.mkdir(mode=0o755,parents=True,exist_ok=True)
+    with (STATE.parent/'gpu.lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        uuid,cur,lo,hi=query()
+        old=json.loads(STATE.read_text()) if STATE.exists() else None
+        if old and old['uuid']!=uuid: raise RuntimeError('La GPU no coincide con el registro anterior; no se modificara')
+        if action in ('restore','auto-restore'):
+            if action=='auto-restore' and (not old or old.get('owner')!='auto'): return print('Sin reducción automática propia para restaurar')
+            if not old: return print('No hay un limite de emergencia guardado')
+            baseline=float(old['original']); target=float(old['target'])
+            if abs(cur-baseline)<=0.5: STATE.unlink(); return print(f'Limite original ya activo: {cur:.2f} W')
+            if abs(cur-target)>0.5: raise RuntimeError('El limite cambio por otra herramienta o firmware; no se sobrescribira automaticamente')
+            if not lo<=baseline<=hi: raise RuntimeError('Limite anterior fuera de rango actual')
+            change(uuid,baseline); STATE.unlink(); print(f'Restaurado: {baseline:.2f} W'); return
+        if action not in ('emergency','auto-emergency'): raise RuntimeError('Accion no valida')
+        if old:
+            if action=='auto-emergency' and old.get('owner')!='auto': return print('Reducción manual conservada')
+            if action=='auto-emergency' and abs(cur-float(old['target']))<=0.5: return print(f'Reducción automática vigente: {cur:.2f} W')
+            if abs(cur-float(old['original']))<=0.5: STATE.unlink()
+            else: raise RuntimeError('Ya existe un limite de emergencia o un cambio pendiente; restaura primero')
+        target=max(lo,math.floor(cur*0.75*100)/100)
+        if cur-target<1: raise RuntimeError('No hay margen suficiente para reducir la potencia')
+        save({'uuid':uuid,'original':cur,'target':target,'owner':'auto' if action=='auto-emergency' else 'manual'})
+        try: actual=change(uuid,target)
+        except Exception:
+            # Preserve the recovery record if the change may have occurred.
+            try:
+                u,now,_,_=query()
+                if u==uuid and abs(now-cur)<=0.5: STATE.unlink()
+            except Exception: pass
+            raise
+        print(f'Limite de emergencia verificado: {actual:.2f} W (anterior {cur:.2f} W)')
+if __name__=='__main__':
+    try:
+        if os.geteuid()!=0 or len(sys.argv)!=2: raise RuntimeError('Se requiere autorizacion administrativa y una accion')
+        from gamin_thermal_mode import locked, require_manual, require_active
+        with locked():
+            require_active()
+            if sys.argv[1] == "restore": require_manual()
+            main(sys.argv[1])
+    except Exception as exc: sys.exit(str(exc))

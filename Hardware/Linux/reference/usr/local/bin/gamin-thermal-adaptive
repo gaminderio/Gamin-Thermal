@@ -1,0 +1,147 @@
+#!/usr/bin/python3
+"""Native AMD temperature target coordinator. No fan writes."""
+import json, math, os, re, signal, subprocess, sys, tempfile, time, fcntl
+from pathlib import Path
+from gamin_thermal_mode import locked, PROFILE, bypassed, require_active
+from gamin_thermal_transition import ManualProfile, frequency
+CFG=Path('/etc/gamin-thermal-adaptive.json')
+RUN=Path('/run/gamin-thermal-adaptive')
+STATE=RUN/'session.json'; STATUS=RUN/'status.json'
+R='/usr/local/bin/ryzenadj'; UNIT='gamin-thermal.service'
+DEFAULT={'enabled':False,'target':85}
+class Deferred(Exception): pass
+
+def read(p, fallback=None):
+    try: return Path(p).read_text().strip()
+    except OSError: return fallback
+
+def save(p,data):
+    p.parent.mkdir(parents=True,exist_ok=True)
+    fd,n=tempfile.mkstemp(dir=p.parent)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(data,f,allow_nan=False); f.flush(); os.fsync(f.fileno())
+        os.chmod(n,0o644); os.replace(n,p)
+    finally:
+        if os.path.exists(n): os.unlink(n)
+
+def config(data):
+    if not isinstance(data,dict) or set(data)!=set(DEFAULT) or type(data['enabled']) is not bool or type(data['target']) is not int or not 65<=data['target']<=92: raise ValueError('Invalid adaptive settings (65–92 C)')
+    return data
+
+def load(p,default):
+    try: return json.loads(p.read_text())
+    except FileNotFoundError: return default
+
+def cmd(*args):
+    p=subprocess.run(args,text=True,capture_output=True,timeout=8,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+    if p.returncode: raise RuntimeError((p.stderr or p.stdout).strip()[:250] or 'Command failed')
+    return p.stdout
+
+def parse(raw):
+    d={}
+    for line in raw.splitlines():
+        parts=line.split('|')
+        if len(parts)>=4:
+            try:
+                v=float(parts[2].strip())
+                if math.isfinite(v): d[parts[1].strip()]=v
+            except ValueError: pass
+    return d
+
+def info(): return parse(cmd(R,'--info'))
+def sensor():
+    for h in Path('/sys/class/hwmon').glob('hwmon*'):
+        if read(h/'name')=='k10temp':
+            try:
+                t=int(read(h/'temp1_input'))/1000
+                if 0<=t<=120: return t
+            except (ValueError,TypeError): pass
+    raise RuntimeError('CPU sensor unavailable')
+
+def hard_limit():
+    raw=Path('/usr/local/bin/gamin-thermal.py').read_text()
+    m=re.search(r'^LIMIT = (\d+)$',raw,re.M)
+    if not m or not 70<=int(m[1])<=95:raise RuntimeError('Saved thermal ceiling unavailable')
+    return int(m[1])
+
+def plan(c,session,manual_pending,t,hard,actual,active):
+    """State decision only. No hardware operations."""
+    target=min(hard,c['target'])
+    if c['enabled']:
+        if not active or actual is None or abs(actual-target)>.1:return 'waiting',target
+        if t>min(target+2,hard-5) and manual_pending:return 'cooling',target
+        return 'active',target
+    if session or manual_pending:
+        target=min(hard,session['target']) if session else target
+        if manual_pending and (not active or actual is None or actual>hard+.1 or t>hard-5):return 'restore_wait',target
+        return 'restore',target
+    return 'disabled',hard
+
+def main():
+    RUN.mkdir(mode=0o755,parents=True,exist_ok=True)
+    args=sys.argv[1:]
+    if os.geteuid()!=0:raise RuntimeError('Administrator required')
+    if len(args)==2 and args[0]=='save':
+        c=config(json.loads(args[1]))
+        with locked():
+            require_active()
+            # Keep the native target during a pending restoration.
+            if c['enabled']:
+                old=load(STATE,None)
+                if old and not old.get('native'):raise RuntimeError('Previous PPT restoration pending; wait until normal mode is restored.')
+                save(STATE,{'native':True,'target':c['target']})
+            save(CFG,c)
+        print('Adaptive settings saved.');return
+    if args!=['daemon']:raise RuntimeError('Invalid action')
+    with (RUN/'lock').open('a') as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        manual=ManualProfile(frequency(),lambda s:save(PROFILE,s),load(PROFILE,None))
+        while True:
+            data={'time':time.time(),'state':'Unavailable','cap':None,'watts':None,'target':None,'base':None,'supported':False}
+            try:
+                with locked():
+                    if bypassed():
+                        data.update(state="BYPASS: interventions paused",exclusive=True)
+                        raise Deferred()
+                    c=config(load(CFG,DEFAULT));s=load(STATE,None)
+                    if s and not s.get('native'):
+                        # Migration from 0.3.5/6: restore only a verified own reduction.
+                        d=info(); t=sensor(); hard=hard_limit(); cap=d.get('PPT LIMIT SLOW')
+                        base,last=s.get('base'),s.get('last')
+                        valid=all(type(v) in (int,float) and math.isfinite(v) and 5<=v<=200 for v in (base,last,cap))
+                        if not valid:raise RuntimeError('Legacy PPT state not verifiable; inspect before migration')
+                        if s.get('fault') or abs(cap-last)>.6 or abs(cap-base)<=.6:
+                            save(STATE,None); s=None
+                            data['state']='Legacy PPT record cleared; current power preserved'
+                        elif base<cap or (t<=hard-5 and d.get('THM LIMIT CORE',999)<=hard+.1 and subprocess.run(['/usr/bin/systemctl','is-active','--quiet',UNIT],timeout=4).returncode==0):
+                            cmd(R,'--slow-limit='+str(round(base*1000)))
+                            if abs(info().get('PPT LIMIT SLOW',-999)-base)>.6:raise RuntimeError('Legacy PPT restoration not confirmed')
+                            save(STATE,None); s=None
+                        else:
+                            data.update(state='Waiting to restore old PPT safely',cap=cap,watts=d.get('PPT VALUE SLOW'),base=hard,exclusive=True,supported=True)
+                            save(STATUS,data)
+                            # Skip this iteration; sleep outside the lock.
+                            raise Deferred()
+
+                    if c['enabled']:
+                        new={'native':True,'target':c['target']}
+                        if s!=new:save(STATE,new);s=new
+                    d=info();t=sensor();hard=hard_limit();actual=d.get('THM LIMIT CORE')
+                    active=subprocess.run(['/usr/bin/systemctl','is-active','--quiet',UNIT],timeout=4).returncode==0
+                    phase,target=plan(c,s,manual.applied() if c['enabled'] and manual.s is None else (False if c['enabled'] else manual.needs_restore()),t,hard,actual,active)
+                    if not c['enabled'] and manual.s and phase=='disabled': phase='restore'
+                    data.update(cap=d.get('PPT LIMIT SLOW'),watts=d.get('PPT VALUE SLOW'),supported=actual is not None,target=target,actual=actual,base=hard,exclusive=bool(c['enabled'] or s or manual.s))
+                    if phase=='active':
+                        manual.enter();data['state']='Native AMD thermal regulation'
+                    elif phase=='cooling':data['state']='Native target applied; waiting to pause manual profile safely'
+                    elif phase=='waiting':data['state']='Waiting for verified native target'
+                    elif phase=='restore_wait':data['state']='Waiting to safely restore manual profile'
+                    elif phase=='restore':
+                        result=manual.leave();save(STATE,None);data['state']=result or 'Previous profile restored; normal thermal limit pending';data['exclusive']=False
+                    else:data['state']='Disabled'
+            except Deferred: pass
+            except Exception as e:data['state']='Error: '+str(e)[:220]
+            data['time']=time.time();save(STATUS,data);time.sleep(3)
+if __name__=='__main__':
+    try:main()
+    except Exception as e:sys.exit(str(e))

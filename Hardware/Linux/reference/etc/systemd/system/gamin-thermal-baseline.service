@@ -1,0 +1,9 @@
+[Unit]
+Description=Gamin capture AMD boot reference before control
+Before=gamin-thermal.service gamin-thermal-adaptive.service gamin-thermal-guard.service gamin-cpufreq-profile.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gamin-thermal-recovery capture
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

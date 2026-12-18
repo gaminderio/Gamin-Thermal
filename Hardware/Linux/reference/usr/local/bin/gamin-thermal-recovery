@@ -1,0 +1,117 @@
+#!/usr/bin/python3 -I
+import os, sys, json, math, time, runpy, subprocess, tempfile, fcntl
+from pathlib import Path
+sys.path.insert(0,'/usr/local/bin')
+from gamin_thermal_mode import locked, bypassed, set_bypass
+R=Path('/run/gamin-thermal-recovery'); R.mkdir(mode=0o755,exist_ok=True)
+BASE=R/'baseline.json'; STATUS=R/'status.json'
+BOOT=Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+S='/usr/bin/systemctl'; B='/usr/local/bin/'
+
+def save(p,d):
+    fd,n=tempfile.mkstemp(dir=R)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(d,f); f.flush(); os.fsync(f.fileno())
+        os.chmod(n,0o644); os.replace(n,p)
+    finally:
+        if os.path.exists(n): os.unlink(n)
+
+def cmd(*a,timeout=40):
+    q=subprocess.run(a,text=True,capture_output=True,timeout=timeout)
+    if q.returncode: raise RuntimeError((q.stderr or q.stdout or str(a)).strip())
+    return q.stdout.strip()
+
+def actual():
+    for l in cmd(B+'ryzenadj','--info',timeout=10).splitlines():
+        if 'THM LIMIT CORE' in l:
+            v=float(l.split('|')[2]);
+            if math.isfinite(v) and 65<=v<=105: return v
+    raise RuntimeError('AMD Tctl no verificable')
+
+def baseline():
+    d=json.loads(BASE.read_text()); v=d['tctl']
+    if d['boot']!=BOOT or type(v) not in (int,float) or not 65<=v<=105: raise RuntimeError('Referencia de arranque invalida')
+    return v
+
+def capture():
+    with locked():
+        if BASE.exists(): print('Referencia existente:',baseline()); return
+        for unit in ('gamin-thermal','gamin-thermal-adaptive','gamin-thermal-guard','gamin-cpufreq-profile'):
+            stamp=cmd(S,'show',unit+'.service','-p','ExecMainStartTimestampMonotonic','--value')
+            if stamp not in ('','0'): raise RuntimeError(unit+' ya se ejecuto en este arranque; reinicie para capturar una referencia limpia')
+        for _ in range(5):
+            try: v=actual(); break
+            except Exception: time.sleep(2)
+        else: raise RuntimeError('No se pudo leer el limite original')
+        save(BASE,{'boot':BOOT,'tctl':v}); print('Referencia de arranque AMD:',v)
+
+def fans():
+    f=runpy.run_path(B+'gamin-fanlab')
+    with locked():
+        f['check_hardware']()
+        state=cmd(S,'show','gamin-fanlab.service','-p','ActiveState','--value')
+        if state not in ('inactive','failed') or f['OWN'].exists() or f['LEASE'].exists(): raise RuntimeError('Fan Lab tiene una sesion pendiente')
+        if not f['ROOT'].exists(): f['load'](True)
+        d,h=f['detect']()
+        if not f['ro']() or f['flags'](d)!=('0','0','0'): raise RuntimeError('AUTO de solo lectura no confirmado')
+        rpm=[int((h/('fan%d_input'%i)).read_text()) for i in (1,2)]
+        if not all(0<=x<10000 for x in rpm): raise RuntimeError('RPM invalidas')
+        f['state']('AUTO',running=False,rpm=rpm); print('AUTO, RPM:',rpm)
+
+def cpu_profile():
+    f=runpy.run_path(B+'gamin-cpufreq-control'); p=f['saved']()
+    if not p: return
+    def matches(values,boost):
+        cur=f['discover'](); return all(k in cur and f['snapshot'](cur[k])==v for k,v in values.items()) and (boost is None or f['boost_get']()==boost)
+    if matches(p['original'],p['original_boost']): return
+    if not matches(p['desired'],p['boost']): raise RuntimeError('CPUFreq modificado externamente; no se sobreescribe')
+    f['change'](p['original'],p['original_boost'])
+    if not matches(p['original'],p['original_boost']): raise RuntimeError('CPUFreq original no confirmado')
+
+def restore():
+    errors=[]; v=None
+    with locked():
+        set_bypass(True); save(STATUS,{'state':'pending','message':'Restaurando controles de Gamin'})
+    # Never wait for the fan service while holding the lock used by its recovery.
+    try:
+        cmd(B+'gamin-fanlab','auto'); fans()
+    except Exception as e: errors.append('Fan: '+str(e))
+    with locked():
+        try:
+            v=baseline(); now=actual()
+            if abs(now-v)>.1:
+                if v!=int(v): raise RuntimeError('Referencia no entera; no se redondea')
+                cmd(B+'ryzenadj','--tctl-temp='+str(int(v)),timeout=10)
+            if abs(actual()-v)>.1: raise RuntimeError('AMD no confirmo restauracion')
+        except Exception as e: errors.append('AMD: '+str(e))
+        try:
+            st=Path('/run/gamin-thermal-adaptive/session.json')
+            if st.exists():
+                d=json.loads(st.read_text())
+                if d and not d.get('native'): raise RuntimeError('Hay un estado PPT antiguo pendiente')
+            cpu_profile()
+        except Exception as e: errors.append('CPU/PPT: '+str(e))
+        try:
+            if Path('/var/lib/gamin-thermal/gpu-emergency.json').exists(): runpy.run_path(B+'gamin-gpu-emergency')['main']('restore')
+        except Exception as e: errors.append('GPU: '+str(e))
+        msg='; '.join(errors) if errors else 'AMD restaurado; AUTO y perfiles propios verificados'
+        save(STATUS,{'state':'partial' if errors else 'verified','message':msg,'tctl':v,'boot':BOOT})
+    print(msg)
+    if errors: raise RuntimeError('BYPASS pasivo; restauracion incompleta')
+
+def resume():
+    with locked():
+        baseline(); set_bypass(False); save(STATUS,{'state':'active','message':'Regulacion Gamin activa'})
+    print('Regulacion reactivada')
+
+if __name__=='__main__':
+    try:
+        if os.geteuid()!=0: raise RuntimeError('Root requerido')
+        a=sys.argv[1:]
+        if a==['capture']: capture()
+        elif a==['fans']: fans()
+        elif a in (['on'],['off']):
+            with (R/'operation.lock').open('a') as lock:
+                fcntl.flock(lock,fcntl.LOCK_EX); (restore if a==['on'] else resume)()
+        else: raise RuntimeError('Accion invalida')
+    except Exception as e: sys.exit(str(e))

@@ -1,0 +1,8 @@
+[Unit]
+Description=Gamin Legion AUTO read-only fan telemetry
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gamin-thermal-recovery fans
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

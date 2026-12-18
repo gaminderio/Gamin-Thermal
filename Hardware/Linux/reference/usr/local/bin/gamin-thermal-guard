@@ -1,0 +1,132 @@
+#!/usr/bin/python3
+import sys, os, time, json, tempfile, subprocess, math
+from pathlib import Path
+from gamin_thermal_mode import locked, bypassed, require_active
+CFG=Path('/etc/gamin-thermal-guard.json')
+STATUS=Path('/run/gamin-thermal-guard/status.json')
+REC=Path('/var/lib/gamin-thermal/gpu-emergency.json')
+HELPER='/usr/local/bin/gamin-gpu-emergency'
+DEFAULT={'gpu_auto':False,'shutdown':False,'critical_action':'poweroff','gpu_hot':85,'cpu_off':100,'gpu_off':90,'hold':30}
+def validate(d):
+    if set(d)!=set(DEFAULT): raise ValueError('Opciones incompletas')
+    if d['critical_action'] not in ('suspend','poweroff'): raise ValueError('Acción crítica inválida')
+    for k in ('gpu_auto','shutdown'):
+        if type(d[k]) is not bool: raise ValueError(k)
+    for k,lo,hi in [('gpu_hot',75,88),('cpu_off',96,100),('gpu_off',85,95),('hold',10,120)]:
+        if type(d[k]) is not int or not lo<=d[k]<=hi: raise ValueError(f'{k}: rango {lo}–{hi}')
+    if d['gpu_auto'] and d['shutdown'] and d['gpu_off']<d['gpu_hot']+2: raise ValueError('La acción crítica GPU debe estar al menos 2 °C por encima de la reducción.')
+    return d
+
+def config():
+    if not CFG.exists(): return DEFAULT.copy()
+    d=json.loads(CFG.read_text())
+    if 'critical_action' not in d: d['critical_action']='poweroff'
+    return validate(d)
+
+def atomic(path,data):
+    fd,name=tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd,'w') as f: json.dump(data,f); f.flush(); os.fsync(f.fileno())
+        os.chmod(name,0o644); os.replace(name,path)
+    finally:
+        if os.path.exists(name): os.unlink(name)
+
+def cmd(args,timeout=8):
+    r=subprocess.run(args,capture_output=True,text=True,timeout=timeout,env={'PATH':'/usr/bin:/bin','LC_ALL':'C'})
+    if r.returncode: raise RuntimeError((r.stderr or r.stdout).strip() or f'Código {r.returncode}')
+    return r.stdout.strip()
+
+def cpu():
+    for p in Path('/sys/class/hwmon').glob('hwmon*'):
+        try:
+            if (p/'name').read_text().strip()=='k10temp':
+                t=int((p/'temp1_input').read_text())/1000
+                if 0<t<130: return t
+        except (OSError,ValueError): pass
+    return None
+
+def gpu():
+    try:
+        lines=cmd(['/usr/bin/nvidia-smi','--query-gpu=temperature.gpu','--format=csv,noheader,nounits'],4).splitlines()
+        if len(lines)!=1: return None
+        t=float(lines[0]); return t if math.isfinite(t) and 0<t<130 else None
+    except Exception: return None
+
+class Held:
+    def __init__(self): self.first=None; self.last=None; self.count=0
+    def test(self,yes,now,seconds):
+        if not yes: self.first=self.last=None; self.count=0; return False
+        if self.last is None or now-self.last>15:
+            self.first=now; self.count=0
+        self.last=now; self.count+=1
+        return self.count>=3 and now-self.first>=seconds
+
+def owner():
+    try: return json.loads(REC.read_text()).get('owner','manual')
+    except FileNotFoundError: return None
+    except Exception: return 'unknown'
+
+def loop():
+    previous=None; timers={}; last_attempt=-1e9; last_shutdown=-1e9; event='Sin intervenciones'; last_log=None
+    sleep_offset=None
+    while True:
+        try:
+            # GT-042 critical independent
+            paused=bypassed()
+            try: c=config()
+            except Exception as e:
+                c=DEFAULT.copy(); event=f'Configuración inválida; automatismos suspendidos: {e}'
+            original=c.copy()
+            if paused: c['gpu_auto']=False
+            if c!=previous:
+                timers={k:Held() for k in ('hot','cool','cpuoff','gpuoff')}; previous=c.copy(); last_attempt=-1e9
+            g=gpu() if c['gpu_auto'] or c['shutdown'] else None
+            t=cpu()
+            now=time.monotonic()
+            offset=time.clock_gettime(time.CLOCK_BOOTTIME)-now
+            if sleep_offset is not None and offset-sleep_offset>2:
+                timers={k:Held() for k in ('hot','cool','cpuoff','gpuoff')}
+                last_shutdown=-1e9
+                last_attempt=-1e9
+                event='Equipo reanudado: comprobando temperaturas nuevamente'
+            sleep_offset=offset
+            hot=timers['hot'].test(c['gpu_auto'] and g is not None and g>=c['gpu_hot'],now,10)
+            cool=timers['cool'].test(c['gpu_auto'] and g is not None and g<=c['gpu_hot']-7,now,60)
+            co=timers['cpuoff'].test(c['shutdown'] and t is not None and t>=c['cpu_off'],now,c['hold'])
+            go=timers['gpuoff'].test(c['shutdown'] and g is not None and g>=c['gpu_off'],now,c['hold'])
+            if (co or go) and now-last_shutdown>=60 and config()==original:
+                last_shutdown=now
+                verb='Suspensión' if c['critical_action']=='suspend' else 'Apagado'
+                event=f'{verb} de emergencia solicitada: CPU={t}, GPU={g}'
+                print(event,flush=True); atomic(STATUS,{'time':time.time(),'cpu':t,'gpu':g,'event':event})
+                try:
+                    with locked():
+                        if config()!=original: raise RuntimeError("Emergency policy changed")
+                        cmd(['/usr/bin/systemctl','--no-block',c['critical_action']],10)
+                except Exception as e: event=f'{verb} rechazada: {e}'
+                timers={k:Held() for k in ('hot','cool','cpuoff','gpuoff')}
+            elif now-last_attempt>=60 and c['gpu_auto'] and config()==original:
+                who=owner()
+                action='auto-emergency' if hot and who in (None,'auto') else 'auto-restore' if cool and who=='auto' else None
+                if action:
+                    last_attempt=now
+                    try: event=cmd([HELPER,action],35) or action
+                    except Exception as e: event=f'Control NVIDIA no completado: {e}'
+            state={'time':time.time(),'cpu':t,'gpu':g,'event':event,'gpu_auto':c['gpu_auto'],'shutdown':c['shutdown'],'recovery':owner(),'sensor_error': t is None or ((c['gpu_auto'] or c['shutdown']) and g is None)}
+            atomic(STATUS,state)
+            if event!=last_log: print(event,flush=True); last_log=event
+        except Exception as e:
+            print(f'ERROR guardia: {e}',flush=True); previous=None
+        time.sleep(3)
+
+if __name__=='__main__':
+    if os.geteuid()!=0: sys.exit('Se requiere autorización administrativa')
+    if len(sys.argv)==2 and sys.argv[1]=='run': loop()
+    elif len(sys.argv)==3 and sys.argv[1]=='save':
+        try:
+            with locked():
+                require_active()
+                atomic(CFG,validate(json.loads(sys.argv[2])))
+            print('Modo desatendido guardado.')
+        except Exception as e: sys.exit(str(e))
+    else: sys.exit('Acción inválida')

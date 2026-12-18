@@ -1,0 +1,10 @@
+[Unit]
+Description=Gamin Thermal Controller - CPU protection
+After=multi-user.target
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gamin-thermal.py
+Restart=always
+RestartSec=3
+[Install]
+WantedBy=multi-user.target

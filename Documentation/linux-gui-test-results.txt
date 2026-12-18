@@ -1,0 +1,17 @@
+PASS cold
+PASS hot
+PASS amber cap
+PASS missing
+PASS fixed
+PASS classic
+PASS timer countdown
+PASS timer next day
+PASS MHz
+PASS tray missing
+PASS tray hot
+Tray: No module named 'gi'
+PASS GUI eight tabs
+PASS navigate classic
+PASS navigate dynamic
+PASS callbacks
+TOTAL 15
